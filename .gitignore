@@ -1,0 +1,19 @@
+# Compiled binaries and release artifacts
+/backseal
+/backseal.exe
+/evil-mcp
+/evil-mcp.exe
+dist/
+*.tar.gz
+*.zip
+
+# Local logs, configs, and secrets
+audit.jsonl
+smoke-audit.jsonl
+stdout.log
+stderr.log
+.env*
+*.local.*
+claude_desktop_config.json
+mcp.json
+private/

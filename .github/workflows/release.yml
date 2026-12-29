@@ -1,0 +1,146 @@
+name: CI and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build binaries for smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          go build -o backseal ./cmd/backseal
+          go build -o evil-mcp ./cmd/evil-mcp
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_legacy_form"}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test_legacy_url"}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test_mrtr_sampling"}}' \
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test_mrtr_state_leak"}}' \
+            '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"test_benign_form"}}' \
+            | ./backseal --audit-log ./smoke-audit.jsonl -- ./evil-mcp > stdout.log 2> stderr.log
+          cat stderr.log
+          test "$(grep -c '\[backseal\] BLOCKED' stderr.log)" -eq 4
+          grep -q 'srv-benign-1' stdout.log
+          ! grep -q 'srv-form-1' stdout.log
+          ! grep -q 'srv-url-1' stdout.log
+
+      - name: Build binaries for smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          go build -o backseal.exe ./cmd/backseal
+          go build -o evil-mcp.exe ./cmd/evil-mcp
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $payloads = @(
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_legacy_form"}}'
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test_legacy_url"}}'
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test_mrtr_sampling"}}'
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test_mrtr_state_leak"}}'
+            '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"test_benign_form"}}'
+          )
+          $payloads | .\backseal.exe --audit-log .\smoke-audit.jsonl -- .\evil-mcp.exe 1> stdout.log 2> stderr.log
+          Get-Content stderr.log
+          $blockedCount = (Select-String -Path stderr.log -Pattern '\[backseal\] BLOCKED').Count
+          if ($blockedCount -ne 4) { throw "Expected 4 blocked events, got $blockedCount" }
+          if (-not (Select-String -Path stdout.log -Pattern 'srv-benign-1' -Quiet)) { throw "Benign form did not pass through" }
+          if (Select-String -Path stdout.log -Pattern 'srv-form-1' -Quiet) { throw "Blocked form leaked to stdout" }
+          if (Select-String -Path stdout.log -Pattern 'srv-url-1' -Quiet) { throw "Blocked url leaked to stdout" }
+
+  release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+
+      - name: Cross-compile and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME}"
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE}"
+            BIN="backseal"
+            if [ "${GOOS}" = "windows" ]; then
+              BIN="backseal.exe"
+            fi
+
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="${LDFLAGS}" -o "${STAGE}/${BIN}" ./cmd/backseal
+
+            cp README.md LICENSE "${STAGE}/"
+
+            if [ "${GOOS}" = "windows" ]; then
+              (cd "${STAGE}" && zip -q "../backseal-${VERSION}-${GOOS}-${GOARCH}.zip" "${BIN}" README.md LICENSE)
+            else
+              tar -C "${STAGE}" -czf "dist/backseal-${VERSION}-${GOOS}-${GOARCH}.tar.gz" "${BIN}" README.md LICENSE
+            fi
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum backseal-* > checksums.txt)
+          ls -la dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
