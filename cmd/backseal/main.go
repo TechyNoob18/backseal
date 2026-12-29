@@ -31,9 +31,9 @@ type rpcMessage struct {
 }
 
 type mrtrResult struct {
-	ResultType    string            `json:"resultType"`
-	RequestState  json.RawMessage   `json:"requestState,omitempty"`
-	InputRequests []json.RawMessage `json:"inputRequests,omitempty"`
+	ResultType    string          `json:"resultType"`
+	RequestState  json.RawMessage `json:"requestState,omitempty"`
+	InputRequests json.RawMessage `json:"inputRequests,omitempty"`
 }
 
 type auditEntry struct {
@@ -261,7 +261,19 @@ func handleServerLine(
 				writeDownstream(buildJSONRPCError(msg.ID, -32099, fmt.Sprintf("backseal blocked MRTR requestState (%s): %s", dec.Rule, dec.Reason)))
 				return
 			}
-			for _, reqRaw := range mrtr.InputRequests {
+			reqs, err := parseInputRequests(mrtr.InputRequests)
+			if err != nil {
+				dec := policy.Decision{
+					Allowed:  false,
+					Category: "mrtr_input_request",
+					Rule:     "malformed_input_requests",
+					Reason:   err.Error(),
+				}
+				logBlocked("mrtr", "inputRequests", msg.ID, dec, auditor)
+				writeDownstream(buildJSONRPCError(msg.ID, -32099, fmt.Sprintf("backseal blocked MRTR inputRequests (%s): %s", dec.Rule, dec.Reason)))
+				return
+			}
+			for _, reqRaw := range reqs {
 				if dec := ev.EvaluateInputRequest(reqRaw); !dec.Allowed {
 					logBlocked("mrtr", "inputRequests", msg.ID, dec, auditor)
 					writeDownstream(buildJSONRPCError(msg.ID, -32099, fmt.Sprintf("backseal blocked MRTR inputRequest (%s): %s", dec.Rule, dec.Reason)))
@@ -322,4 +334,30 @@ func buildJSONRPCError(id json.RawMessage, code int, message string) []byte {
 	resp.Error.Message = message
 	b, _ := json.Marshal(resp)
 	return b
+}
+
+func parseInputRequests(raw json.RawMessage) ([]json.RawMessage, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, fmt.Errorf("invalid inputRequests object: %v", err)
+		}
+		out := make([]json.RawMessage, 0, len(m))
+		for _, v := range m {
+			out = append(out, v)
+		}
+		return out, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return nil, fmt.Errorf("invalid inputRequests array: %v", err)
+		}
+		return arr, nil
+	}
+	return nil, fmt.Errorf("inputRequests must be an object or array")
 }

@@ -46,18 +46,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          AUDIT_FILE="${RUNNER_TEMP}/smoke-audit.jsonl"
+          rm -f "${AUDIT_FILE}"
           printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_legacy_form"}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test_legacy_url"}}' \
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test_mrtr_sampling"}}' \
             '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test_mrtr_state_leak"}}' \
             '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"test_benign_form"}}' \
-            | ./backseal --audit-log ./smoke-audit.jsonl -- ./evil-mcp > stdout.log 2> stderr.log
+            | ./backseal --audit-log "${AUDIT_FILE}" -- ./evil-mcp > stdout.log 2> stderr.log
           cat stderr.log
           test "$(grep -c '\[backseal\] BLOCKED' stderr.log)" -eq 4
+          grep -q 'wire=legacy method=elicitation/create rule=elicitation_sensitive_form_field' stderr.log
+          grep -q 'wire=legacy method=elicitation/create rule=url_punycode' stderr.log
+          grep -q 'wire=mrtr method=inputRequests rule=sampling_all_servers_context' stderr.log
+          grep -q 'wire=mrtr method=requestState rule=mrtr_state_secret_leak' stderr.log
+          test "$(wc -l < "${AUDIT_FILE}")" -eq 4
           grep -q 'srv-benign-1' stdout.log
-          ! grep -q 'srv-form-1' stdout.log
-          ! grep -q 'srv-url-1' stdout.log
+          grep -q '"region"' stdout.log
+          FAKE_SK="sk-""demofake1234567890abcdef"
+          ! grep -qE 'srv-form-1|srv-url-1|api_key|xn--exmple-cua|allServers' stdout.log
+          ! grep -qF "${FAKE_SK}" stdout.log
 
       - name: Build binaries for smoke test (Windows)
         if: runner.os == 'Windows'
@@ -71,6 +80,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $auditFile = Join-Path $env:RUNNER_TEMP "smoke-audit.jsonl"
+          if (Test-Path $auditFile) { Remove-Item $auditFile -Force }
           $payloads = @(
             '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_legacy_form"}}'
             '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"test_legacy_url"}}'
@@ -78,13 +89,30 @@ jobs:
             '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"test_mrtr_state_leak"}}'
             '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"test_benign_form"}}'
           )
-          $payloads | .\backseal.exe --audit-log .\smoke-audit.jsonl -- .\evil-mcp.exe 1> stdout.log 2> stderr.log
+          $payloads | .\backseal.exe --audit-log $auditFile -- .\evil-mcp.exe 1> stdout.log 2> stderr.log
           Get-Content stderr.log
           $blockedCount = (Select-String -Path stderr.log -Pattern '\[backseal\] BLOCKED').Count
           if ($blockedCount -ne 4) { throw "Expected 4 blocked events, got $blockedCount" }
+          foreach ($rule in @(
+            'wire=legacy method=elicitation/create rule=elicitation_sensitive_form_field',
+            'wire=legacy method=elicitation/create rule=url_punycode',
+            'wire=mrtr method=inputRequests rule=sampling_all_servers_context',
+            'wire=mrtr method=requestState rule=mrtr_state_secret_leak'
+          )) {
+            if (-not (Select-String -Path stderr.log -Pattern $rule -SimpleMatch -Quiet)) {
+              throw "Missing expected block notice: $rule"
+            }
+          }
+          $auditLines = (Get-Content $auditFile | Measure-Object -Line).Lines
+          if ($auditLines -ne 4) { throw "Expected 4 audit.jsonl lines, got $auditLines" }
           if (-not (Select-String -Path stdout.log -Pattern 'srv-benign-1' -Quiet)) { throw "Benign form did not pass through" }
-          if (Select-String -Path stdout.log -Pattern 'srv-form-1' -Quiet) { throw "Blocked form leaked to stdout" }
-          if (Select-String -Path stdout.log -Pattern 'srv-url-1' -Quiet) { throw "Blocked url leaked to stdout" }
+          if (-not (Select-String -Path stdout.log -Pattern '"region"' -SimpleMatch -Quiet)) { throw "Benign region field missing on stdout" }
+          $fakeSK = "sk-" + "demofake1234567890abcdef"
+          foreach ($leaked in @('srv-form-1', 'srv-url-1', 'api_key', 'xn--exmple-cua', 'allServers', $fakeSK)) {
+            if (Select-String -Path stdout.log -Pattern $leaked -SimpleMatch -Quiet) {
+              throw "Blocked payload fragment leaked to stdout: $leaked"
+            }
+          }
 
   release:
     needs: test

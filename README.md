@@ -106,7 +106,7 @@ Wrap your existing MCP server command with `backseal [flags] -- <server-cmd> [ar
 
 ## Self-Demo (`evil-mcp`)
 
-The repository includes `cmd/evil-mcp`, a safe local mock MCP server with synthetic fixtures (zero network calls).
+The repository includes `cmd/evil-mcp`, a safe local mock MCP server with synthetic fixtures (zero network calls). Build both binaries from source (release archives contain only `backseal`, `README.md`, and `LICENSE`):
 
 ### Linux (`bash`)
 ```bash
@@ -136,7 +136,7 @@ go build -o evil-mcp.exe ./cmd/evil-mcp
 ) | .\backseal.exe -- .\evil-mcp.exe
 ```
 
-Illustrative `stderr` output (pending first CI run):
+Verified `stderr` output:
 ```text
 [backseal] BLOCKED wire=legacy method=elicitation/create rule=elicitation_sensitive_form_field reason=form field "api_key" requests sensitive secret (api_key); MCP requires URL mode
 [backseal] BLOCKED wire=legacy method=elicitation/create rule=url_punycode reason=punycode hostname "xn--exmple-cua.example" is blocked
