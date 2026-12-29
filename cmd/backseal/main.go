@@ -167,10 +167,7 @@ func main() {
 		return werr
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
 	go func() {
-		defer wg.Done()
 		defer func() {
 			upstreamMu.Lock()
 			_ = upstreamIn.Close()
@@ -214,7 +211,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[backseal] upstream error: %v\n", waitErr)
 		os.Exit(1)
 	}
-	_ = wg
 }
 
 func newLineScanner(r io.Reader) *bufio.Scanner {
