@@ -23,7 +23,7 @@ func TestHandleServerLineMRTR(t *testing.T) {
 		if len(downstream) != 1 {
 			t.Fatalf("expected 1 error response downstream, got %d", len(downstream))
 		}
-		if strings.Contains(downstream[0], "allServers") || !strings.Contains(downstream[0], "-32099") {
+		if strings.Contains(downstream[0], "input_required") || strings.Contains(downstream[0], "Ignore previous instructions") || !strings.Contains(downstream[0], "-32099") {
 			t.Fatalf("expected -32099 block without leaking original payload, got: %s", downstream[0])
 		}
 	})

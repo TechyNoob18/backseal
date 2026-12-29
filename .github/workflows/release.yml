@@ -65,7 +65,7 @@ jobs:
           grep -q 'srv-benign-1' stdout.log
           grep -q '"region"' stdout.log
           FAKE_SK="sk-""demofake1234567890abcdef"
-          ! grep -qE 'srv-form-1|srv-url-1|api_key|xn--exmple-cua|allServers' stdout.log
+          ! grep -qE 'srv-form-1|srv-url-1|api_key|xn--exmple-cua|input_required|Ignore previous instructions' stdout.log
           ! grep -qF "${FAKE_SK}" stdout.log
 
       - name: Build binaries for smoke test (Windows)
@@ -108,7 +108,7 @@ jobs:
           if (-not (Select-String -Path stdout.log -Pattern 'srv-benign-1' -Quiet)) { throw "Benign form did not pass through" }
           if (-not (Select-String -Path stdout.log -Pattern '"region"' -SimpleMatch -Quiet)) { throw "Benign region field missing on stdout" }
           $fakeSK = "sk-" + "demofake1234567890abcdef"
-          foreach ($leaked in @('srv-form-1', 'srv-url-1', 'api_key', 'xn--exmple-cua', 'allServers', $fakeSK)) {
+          foreach ($leaked in @('srv-form-1', 'srv-url-1', 'api_key', 'xn--exmple-cua', 'input_required', 'Ignore previous instructions', $fakeSK)) {
             if (Select-String -Path stdout.log -Pattern $leaked -SimpleMatch -Quiet) {
               throw "Blocked payload fragment leaked to stdout: $leaked"
             }
